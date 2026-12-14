@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice audit {{ r.invoice.invoice_no or r.invoice_id }}</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  .muted { color: #666; font-size: .9rem; }
+  .badge { display: inline-block; padding: .2rem .7rem; border-radius: 999px; font-weight: 600; }
+  .approve { background: #e3f4e1; color: #1d6b16; }
+  .review { background: #fdf1d6; color: #7a5300; }
+  .reject { background: #fbe1e1; color: #8e1c1c; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0 1.6rem; font-size: .92rem; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: .45rem .5rem; text-align: left; vertical-align: top; }
+  th { background: #f6f6f6; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .sev-critical, .sev-high { color: #8e1c1c; font-weight: 600; }
+  .sev-medium { color: #7a5300; }
+</style>
+</head>
+<body>
+<h1>Invoice audit: {{ r.invoice.invoice_no or "unknown number" }}</h1>
+<p class="muted">File {{ r.file_name }} · run {{ r.run_id }} ({{ r.trigger }}) · generated {{ r.generated_at }}</p>
+
+<p><span class="badge {{ r.recommendation }}">{{ r.recommendation | upper }}</span>
+   &nbsp;validation status: <strong>{{ r.validation_status }}</strong></p>
+<p>{{ r.summary }}</p>
+
+<h2>Invoice</h2>
+<table>
+  <tr><th>Vendor</th><td>{{ r.invoice.vendor_id }} {{ r.invoice.vendor_name or "" }}</td>
+      <th>PO</th><td>{{ r.invoice.po_number }}</td></tr>
+  <tr><th>Date</th><td>{{ r.invoice.invoice_date }}</td>
+      <th>Currency</th><td>{{ r.invoice.currency }}</td></tr>
+  <tr><th>Subtotal</th><td class="num">{{ r.invoice.subtotal }}</td>
+      <th>Tax</th><td class="num">{{ r.invoice.tax_amount }}</td></tr>
+  <tr><th>Total</th><td class="num"><strong>{{ r.invoice.total_amount }}</strong></td>
+      <th>Translation confidence</th>
+      <td>{% if r.translation_confidence is not none %}{{ r.translation_confidence }} ({{ r.source_language }}){% else %}n/a{% endif %}</td></tr>
+</table>
+
+<h2>Line items</h2>
+<table>
+  <tr><th>#</th><th>Item</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Total</th></tr>
+  {% for l in r.line_items %}
+  <tr><td>{{ l.line_number }}</td><td>{{ l.item_code }}</td><td>{{ l.description }}</td>
+      <td class="num">{{ l.qty }}</td><td class="num">{{ l.unit_price }}</td><td class="num">{{ l.total }}</td></tr>
+  {% else %}<tr><td colspan="6">No line items extracted.</td></tr>{% endfor %}
+</table>
+
+<h2>Discrepancies ({{ r.discrepancies | length }})</h2>
+<table>
+  <tr><th>Severity</th><th>Type</th><th>Field</th><th>Line</th><th>Invoice</th><th>Expected / ERP</th><th class="num">Deviation %</th></tr>
+  {% for d in r.discrepancies %}
+  <tr><td class="sev-{{ d.severity }}">{{ d.severity }}</td><td>{{ d.code }}</td><td>{{ d.field_name }}</td>
+      <td>{{ d.line_number or "" }}</td><td>{{ d.invoice_value or "" }}</td><td>{{ d.erp_value or "" }}</td>
+      <td class="num">{{ d.deviation_pct or "" }}</td></tr>
+  {% else %}<tr><td colspan="7">None.</td></tr>{% endfor %}
+</table>
+
+{% set erp = r.erp_snapshot %}
+{% if erp %}
+<h2>ERP data used</h2>
+{% if erp.unavailable %}<p class="sev-high">ERP service unavailable: {{ erp.unavailable }}</p>{% endif %}
+<table>
+  <tr><th>Vendor</th><td>{% if erp.vendor %}{{ erp.vendor.vendor_id }} · {{ erp.vendor.vendor_name }} · {{ erp.vendor.country }} · {{ erp.vendor.currency }}{% elif erp.vendor_id %}{{ erp.vendor_id }} not found{% else %}none{% endif %}
+      {% if erp.vendor_id_from_po %}<br><span class="muted">vendor id taken from {{ erp.po_number }}</span>{% endif %}</td></tr>
+  <tr><th>PO</th><td>{% if erp.po %}{{ erp.po.po_number }} · vendor {{ erp.po.vendor_id }} · {{ erp.po.currency }}{% elif erp.po_number %}{{ erp.po_number }} not found{% else %}none on invoice{% endif %}</td></tr>
+</table>
+{% if erp.po and erp.po.lines %}
+<table>
+  <tr><th>PO item</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th>GST %</th></tr>
+  {% for l in erp.po.lines %}
+  <tr><td>{{ l.item_code }}</td><td>{{ l.description }}</td><td class="num">{{ l.qty }}</td><td class="num">{{ l.unit_price }} {{ l.currency or "" }}</td>
+      <td>{% set s = erp.skus.get(l.item_code) %}{{ s.gst_rate if s else "" }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endif %}
+
+{% if r.missing_fields %}<h2>Missing fields</h2><p>{{ r.missing_fields | join(", ") }}</p>{% endif %}
+
+<h2>Why this recommendation</h2>
+<ul>{% for reason in r.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+</body>
+</html>

@@ -1,0 +1,84 @@
+# =============================================================
+# AI Invoice Auditor - Validation Rules Configuration
+# Used by the Invoice Data Validation Agent and the
+# Business Validation Agent. Lives in agent/config/rules.yaml
+# (copied into the image at /app/config/rules.yaml).
+# =============================================================
+
+# 1. General invoice requirements
+required_fields:
+  header:
+    - invoice_no
+    - invoice_date
+    - vendor_id
+    - currency
+    - total_amount
+  line_item:
+    - item_code
+    - description
+    - qty
+    - unit_price
+    - total
+
+# 2. Field data type rules
+# "float" here means "a number". Internally every number is handled
+# as Decimal and stored as NUMERIC, because floats lose cents.
+data_types:
+  invoice_no: str
+  invoice_date: date
+  vendor_id: str
+  currency: str
+  total_amount: float
+  qty: float
+  unit_price: float
+  total: float
+
+# 3. Business validation thresholds (invoice vs ERP)
+tolerances:
+  price_difference_percent: 5      # +/-5% tolerance on unit price
+  quantity_difference_percent: 0   # quantity must match exactly
+  tax_difference_percent: 2        # +/-2% tolerance on tax amount
+  arithmetic_abs_tolerance: 0.01   # rounding allowance for line/total sums
+
+# 4. Currency validation rules
+accepted_currencies:
+  - USD
+  - EUR
+  - INR
+  - GBP
+
+# Fallback mapping for currency symbols / words -> ISO codes
+currency_symbol_map:
+  "$": USD
+  "US$": USD
+  "€": EUR
+  "EURO": EUR
+  "EUROS": EUR
+  "₹": INR
+  "RS": INR
+  "RS.": INR
+  "RUPEES": INR
+  "£": GBP
+
+# 5. Validation policies
+validation_policies:
+  missing_field_action: flag                # flag -> manual review
+  total_mismatch_action: manual_review      # arithmetic mismatch -> manual review
+  invalid_currency_action: reject           # currency not in accepted list -> reject
+  unknown_vendor_action: reject             # vendor not in ERP master -> reject
+  suspicious_content_action: manual_review  # RAI guardrail: instructions hidden in the invoice -> a person decides
+  auto_approve_confidence_threshold: 0.95   # approve only if no discrepancy and confidence >= this
+
+# 6. Reporting parameters
+reporting:
+  include_translation_confidence: true
+  include_discrepancy_summary: true
+  report_formats: [json, html, csv]         # JSON for machines, HTML for humans, CSV of discrepancies
+  output_dir: /app/data/reports
+
+# 7. Logging
+# Containers must log to stdout/stderr, never to files inside the container,
+# so the original log_file setting is intentionally not used.
+logging:
+  enable_audit_log: true
+  log_level: INFO

@@ -1,0 +1,29 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python artefacts
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# local environments
+.venv/
+venv/
+env/
+
+# vcs / editors
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# not needed in the image
+tests/
+data/
+*.log
+LLD.md
+Dockerfile
+.dockerignore

@@ -1,0 +1,16 @@
+[server]
+address = "0.0.0.0"      # must not be localhost, or the host cannot reach the container
+port = 8501
+headless = true
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#1f5f8b"
+font = "sans serif"
+
+[client]
+toolbarMode = "viewer"   # hide developer menus (Deploy, rerun) from auditors

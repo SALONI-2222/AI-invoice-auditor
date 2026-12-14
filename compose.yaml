@@ -1,0 +1,153 @@
+# AI Invoice Auditor - the whole stack, one command:   docker compose up --build -d
+#
+# Six containers on one user-defined bridge network. Services reach each other by
+# SERVICE NAME and CONTAINER PORT (postgres:5432, qdrant:6333, redis:6379,
+# mock-erp:8000, agent:8000). The "host:container" port pairs below are only for
+# your browser / tools on the host. Secrets come from .env at run time: the agent gets
+# the whole file (env_file), the other services only the database variables. Nothing
+# secret is written in this file or baked into any image.
+
+name: invoice-auditor
+
+services:
+  # ---------------------------------------------------------------- data stores
+  postgres:
+    image: postgres:16.14-bookworm
+    environment:                            # only what this service needs, read from .env (never AWS keys)
+      POSTGRES_DB: ${POSTGRES_DB:-invoice_auditor}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data     # durable: audit trail, ERP data, LangGraph checkpoints
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # 01_erp_schema.sql, 02_audit_schema.sql (first start only)
+      - ./data/ERP_mockdata:/erp_data:ro          # vendors.json, sku_master.json, "PO Records.json", read by 01_erp_schema.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # Over TCP on purpose: while the init scripts run, the temporary server listens on a socket only,
+      # so this stays unhealthy until the schemas are loaded and the real server accepts connections.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" && psql -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -tAc 'SELECT 1 FROM erp.vendors LIMIT 1' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    volumes:
+      - qdrant_data:/qdrant/storage         # durable, but derived: rebuildable from PostgreSQL
+    ports:
+      - "6333:6333"
+    healthcheck:
+      # The image has no curl/wget, so ask the readiness endpoint over bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 &&
+          printf "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 &&
+          grep -q "200 OK" <&3'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4.10-bookworm
+    # Cache only (LLM responses, embeddings): no named volume and persistence switched off on purpose.
+    # Flushing it makes the system slower, never broken.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- application services
+  mock-erp:
+    build: ./mock_erp
+    image: invoice-auditor/mock-erp:1.0
+    environment:                            # database only: this service never sees the AWS keys
+      POSTGRES_HOST: postgres               # service name, never localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-invoice_auditor}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "8001:8000"                         # host 8001 -> container 8000; other containers use mock-erp:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # healthcheck: defined in mock_erp/Dockerfile (GET /health checks the erp schema)
+    restart: on-failure:3
+
+  agent:
+    build:
+      context: ./agent
+      args:
+        OCR_LANG_PACKS: "eng spa deu"       # one Tesseract pack per language in the dataset
+        APP_UID: ${APP_UID:-1000}           # match your host user so ./data/reports stays writable
+    image: invoice-auditor/agent:1.0
+    env_file: .env                          # database password + model settings (+ AWS keys for Bedrock), at run time only
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
+      ERP_BASE_URL: http://mock-erp:8000    # container port, NOT the host port 8001
+      OCR_LANGUAGES: eng+spa+deu
+    extra_hosts:
+      # LLM_PROVIDER=ollama: the agent reaches Ollama running on your computer (Mac app) at
+      # host.docker.internal:11434. Docker Desktop already knows this name; this line makes it work on Linux too.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/incoming:/app/data/incoming  # drop invoices here (dev convenience; object storage in production)
+      - ./data/reports:/app/data/reports    # JSON + HTML report files
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-erp:
+        condition: service_healthy
+    # healthcheck: defined in agent/Dockerfile (GET /health)
+    restart: on-failure:3
+
+  streamlit-ui:
+    build: ./streamlit_ui
+    image: invoice-auditor/streamlit-ui:1.0
+    environment:                            # database (read-only session) + agent URL; no AWS keys
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-invoice_auditor}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      AGENT_URL: http://agent:8000          # service name, not localhost:8000
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-180}   # raise for a local model (questions take longer)
+    volumes:
+      - ./data/reports:/app/data/reports:ro # read-only: the UI shows report files, never writes
+    ports:
+      - "8501:8501"                         # open http://localhost:8501
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent:
+        condition: service_healthy
+    restart: on-failure:3
+
+networks:
+  default:
+    name: invoice-auditor-net
+    driver: bridge
+
+volumes:
+  pgdata:
+  qdrant_data:
